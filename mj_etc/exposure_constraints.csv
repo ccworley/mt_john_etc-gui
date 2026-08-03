@@ -1,0 +1,5 @@
+detector,telescope,min_exposure_s,warning_exposure_s,recommended_max_exposure_s,notes
+MOA,1.8m,5,10,10000,
+FLI,B&C,0.1,0.3,10000,
+FLI,1m,0.1,,10000,Default FLI minimum exposure time.
+FLI,OC,0.1,,10000,Default FLI minimum exposure time.

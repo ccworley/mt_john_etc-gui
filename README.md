@@ -18,6 +18,16 @@ etc.time_for_snr(5,mag=22,plot=True)
 
 So we can see that a SNR of 5 should be achieved with a 400s exposure during bright time.
 
+## Local GUI
+
+There is also a local Tk GUI launcher in [get_target_etc.py](get_target_etc.py). It provides left-side controls for telescope, instrument, passband, moon phase, magnitude, required SNR, and exposure time, with live results and an embedded SNR-versus-exposure-time plot on the right.
+
+Run it from the repository root with:
+
+```bash
+python get_target_etc.py
+```
+
 Possible telescopes and detector combinations currently are:
 - B&C (0.6m; FLI imager)
 - OC (0.6m, robotic; FLI imager)
@@ -41,6 +51,42 @@ The FLI imager currently has the following filters:
 - O III
 - Si II
 - Methane
+
+## Local test and CI commands
+
+This repository includes a `Makefile` for running tests and the breakdown scan with one command.
+
+Run all checks locally:
+
+```bash
+make ci
+```
+
+Run only unit tests:
+
+```bash
+make test
+```
+
+Run only the breakdown scan gate:
+
+```bash
+make scan-ci
+```
+
+You can tune the breakdown threshold used by the scan gate:
+
+```bash
+make scan-ci BREAKDOWN_MAX_FRACTION=0.30
+```
+
+The scan writes a CSV artifact by default to:
+
+```text
+development/breakdown_scan_results.csv
+```
+
+There is also a GitHub Actions workflow at `.github/workflows/ci.yml` that runs the same checks on push and pull request.
 
 
 Please report any issues to: ryan.ridden@canterbury.ac.nz

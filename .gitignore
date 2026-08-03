@@ -130,3 +130,8 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Local ETC scan artifacts and cache dirs
+development/breakdown_scan_results.csv
+.tmp_cache/
+.tmp_mpl/
