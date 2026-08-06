@@ -3,12 +3,13 @@ import unittest
 import numpy as np
 import astropy.units as u
 
+from get_target_etc import calculate_hercules_exposure_time, load_options
 from mj_etc import ETC
 
 
 class TestETCSolver(unittest.TestCase):
     def setUp(self):
-        self.etc = ETC("moaR", "MOA", "1.8m", moon_phase="dark")
+        self.etc = ETC("moaR", "MOACam", "MOA", moon_phase="dark")
 
     def test_bright_target_boundary_classification(self):
         # Very bright MOA targets can hit target SNR below the minimum mechanical exposure.
@@ -45,6 +46,27 @@ class TestETCSolver(unittest.TestCase):
         self.assertAlmostEqual(float(snr_below_floor.value), float(snr_at_floor.value), places=6)
         self.assertEqual(self.etc.last_exposure_adjustment["min_exposure_s"], 5.0)
         self.assertTrue(self.etc.last_exposure_adjustment["in_warning_region"])
+
+    def test_load_options_filters_detectors_by_telescope(self):
+        options = load_options()
+        self.assertIn('detectors_by_telescope', options)
+        self.assertIn('1m', options['detectors_by_telescope'])
+        self.assertIn('FLI', options['detectors_by_telescope']['1m'])
+
+    def test_load_options_assigns_hardcoded_spectrum_bandpass_to_hercules(self):
+        options = load_options()
+        self.assertEqual(options['bandpasses_by_detector']['HERCULES'], ['Spectrum'])
+
+    def test_calculate_hercules_exposure_time_uses_the_requested_formula(self):
+        self.assertAlmostEqual(calculate_hercules_exposure_time(0), 50.0, places=6)
+        self.assertAlmostEqual(calculate_hercules_exposure_time(1), 19.995 + 59.873 + 50.0, places=6)
+
+    def test_calculate_hercules_exposure_time_clamps_to_the_requested_limits(self):
+        self.assertAlmostEqual(calculate_hercules_exposure_time(100), 1800.0, places=6)
+
+    def test_calculate_hercules_exposure_time_flattens_on_the_bright_end(self):
+        self.assertAlmostEqual(calculate_hercules_exposure_time(-1.5), 1.0, places=6)
+        self.assertGreater(calculate_hercules_exposure_time(-1.0), 1.0)
 
 
 if __name__ == "__main__":

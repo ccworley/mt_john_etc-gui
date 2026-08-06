@@ -1,5 +1,5 @@
-﻿name,diameter,throughput,f_num
-1m,1,1,7.7
-OC,0.6,1,6.25
-B&C,0.6,1,6.25
-1.8m,1.8,1,2.91
+﻿name,diameter,throughput,f_num,instruments
+1m,1,1,7.7,"['FLI', 'HERCULES']"
+OC,0.6,1,6.25,"['FLI']"
+B&C,0.6,1,6.25,"['FLI']"
+MOA,1.8,1,2.91,"['MOACam','FLI']"

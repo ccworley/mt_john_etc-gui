@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk
@@ -14,20 +15,79 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / 'mj_etc'
 DEFAULT_PLOT_PATH = BASE_DIR / 'figs' / 'snr_for_time_gui.png'
 FIXED_PLOT_LIMIT_S = 10000.0
+HERCULES_MIN_EXPOSURE_S = 1.0
+HERCULES_MAX_EXPOSURE_S = 30.0 * 60.0
+HERCULES_BRIGHT_END_CUTOFF_VMAG = -1.5
+
+
+def calculate_hercules_exposure_time(vmag):
+	if vmag <= HERCULES_BRIGHT_END_CUTOFF_VMAG:
+		return HERCULES_MIN_EXPOSURE_S
+	exposure_time_s = 19.995 * (vmag ** 2) + 59.873 * vmag + 50.0
+	return min(max(exposure_time_s, HERCULES_MIN_EXPOSURE_S), HERCULES_MAX_EXPOSURE_S)
+
+
+def _parse_instrument_names(raw_value):
+	if raw_value is None:
+		return []
+	if isinstance(raw_value, str):
+		text = raw_value.strip()
+		if not text:
+			return []
+		try:
+			parsed = ast.literal_eval(text)
+		except (ValueError, SyntaxError):
+			parsed = text
+		if isinstance(parsed, (list, tuple, set)):
+			return [str(item).strip() for item in parsed if str(item).strip()]
+		if ',' in text:
+			return [item.strip() for item in text.split(',') if item.strip()]
+		return [text]
+	if isinstance(raw_value, (list, tuple, set)):
+		return [str(item).strip() for item in raw_value if str(item).strip()]
+	return [str(raw_value).strip()]
 
 
 def load_options():
 	bandtab = pd.read_csv(DATA_DIR / 'bandpass_params.csv')
 	camtab = pd.read_csv(DATA_DIR / 'camera_params.csv')
 	teltab = pd.read_csv(DATA_DIR / 'telescope_params.csv')
+	cam_names = [str(name) for name in camtab.name]
+	cam_names_upper = {name.upper(): name for name in cam_names}
 	bandpasses_by_detector = {}
-	for detector_name in camtab.name:
-		qe_column = detector_name + '_qe'
-		bandpasses_by_detector[detector_name] = list(bandtab.loc[bandtab[qe_column] > 0, 'name'])
+	for detector_name in cam_names:
+		if detector_name.upper() == 'HERCULES':
+			bandpasses_by_detector[detector_name] = ['Spectrum']
+			continue
+		candidate_columns = [detector_name + '_qe']
+		legacy_name = detector_name.replace('Cam', '')
+		if legacy_name != detector_name:
+			candidate_columns.append(legacy_name + '_qe')
+		available_bandpasses = []
+		for column_name in candidate_columns:
+			if column_name in bandtab.columns:
+				available_bandpasses = list(bandtab.loc[bandtab[column_name] > 0, 'name'])
+				break
+		if not available_bandpasses:
+			available_bandpasses = list(bandtab.name)
+		bandpasses_by_detector[detector_name] = available_bandpasses
+	detectors_by_telescope = {}
+	for _, row in teltab.iterrows():
+		telescope_name = str(row['name'])
+		instrument_names = _parse_instrument_names(row.get('instruments'))
+		available_detectors = []
+		for instrument_name in instrument_names:
+			matched_name = cam_names_upper.get(instrument_name.upper())
+			if matched_name is not None:
+				available_detectors.append(matched_name)
+		if not available_detectors:
+			available_detectors = cam_names
+		detectors_by_telescope[telescope_name] = available_detectors
 	return {
 		'bandpasses': list(bandtab.name),
 		'bandpasses_by_detector': bandpasses_by_detector,
-		'detectors': list(camtab.name),
+		'detectors': cam_names,
+		'detectors_by_telescope': detectors_by_telescope,
 		'telescopes': list(teltab.name),
 		'moon_phases': ['bright', 'grey', 'dark'],
 	}
@@ -44,12 +104,14 @@ class ETCGui:
 		self.legend_var = tk.StringVar(value='')
 		self.plot_subheading_var = tk.StringVar(value='Telescope / camera selection')
 
-		self.detector_var = tk.StringVar(value='MOA')
-		self.telescope_var = tk.StringVar(value='1.8m')
-		self.bandpass_var = tk.StringVar(value='moaR')
+		default_telescope = self._default_telescope_name()
+		default_detector = self._default_detector_for_telescope(default_telescope)
+		self.detector_var = tk.StringVar(value=default_detector)
+		self.telescope_var = tk.StringVar(value=default_telescope)
+		self.bandpass_var = tk.StringVar(value='Spectrum' if default_detector == 'HERCULES' else 'moaR')
 		self.moon_phase_var = tk.StringVar(value='bright')
 		self.magnitude_var = tk.StringVar(value='')
-		self.target_snr_var = tk.StringVar(value='')
+		self.target_snr_var = tk.StringVar(value='100')
 		self.exposure_time_var = tk.StringVar(value='')
 
 		self.snr_result_var = tk.StringVar(value='-')
@@ -65,6 +127,7 @@ class ETCGui:
 		self.current_etc = None
 		self.current_curve = None
 		self.bandpass_widget = None
+		self.detector_widget = None
 		self.left_panel = None
 		self.status_label = None
 		self.warning_label = None
@@ -72,12 +135,26 @@ class ETCGui:
 		self.exposure_result_var = tk.StringVar(value='-')
 
 		self._build_layout()
+		self._sync_detector_options()
 		self._sync_bandpass_options()
+		self._update_input_state()
 		self.status_var.set('Select the setup, enter magnitude, and provide either required SNR or required exposure time.')
 		self.warning_var.set('')
 		self.legend_var.set(self._build_plot_legend_message())
 		self._clear_plot()
 		self.root.after_idle(self._update_text_wraplengths)
+
+	def _default_telescope_name(self):
+		available_telescopes = self.options['telescopes']
+		if available_telescopes:
+			return available_telescopes[0]
+		return '1m'
+
+	def _default_detector_for_telescope(self, telescope_name):
+		available_detectors = self.options['detectors_by_telescope'].get(telescope_name, self.options['detectors'])
+		if available_detectors:
+			return available_detectors[0]
+		return self.options['detectors'][0]
 
 	def _build_layout(self):
 		self.root.columnconfigure(0, weight=0)
@@ -101,13 +178,13 @@ class ETCGui:
 		selectors.grid(row=0, column=0, sticky='new')
 		selectors.columnconfigure(1, weight=1)
 
-		self._add_combobox(selectors, 'Telescope', self.telescope_var, self.options['telescopes'], 0)
-		self._add_combobox(selectors, 'Instrument', self.detector_var, self.options['detectors'], 1, on_change=self._on_detector_change)
+		self._add_combobox(selectors, 'Telescope', self.telescope_var, self.options['telescopes'], 0, on_change=self._on_telescope_change)
+		self.detector_widget = self._add_combobox(selectors, 'Instrument', self.detector_var, self.options['detectors'], 1, on_change=self._on_detector_change)
 		self.bandpass_widget = self._add_combobox(selectors, 'Passband', self.bandpass_var, self.options['bandpasses'], 2)
 		self._add_combobox(selectors, 'Moon phase', self.moon_phase_var, self.options['moon_phases'], 3)
 		self._add_entry(selectors, 'Magnitude (AB)', self.magnitude_var, 4)
-		self._add_entry(selectors, 'Required SNR', self.target_snr_var, 5)
-		self._add_entry(selectors, 'Required exposure time (s)', self.exposure_time_var, 6)
+		self.target_snr_entry = self._add_entry(selectors, 'Required SNR', self.target_snr_var, 5, state='disabled')
+		self.exposure_time_entry = self._add_entry(selectors, 'Required exposure time (s)', self.exposure_time_var, 6, state='disabled')
 
 		results_frame = ttk.LabelFrame(parent, text='Results', padding=12)
 		results_frame.grid(row=1, column=0, sticky='new', pady=(12, 0))
@@ -178,11 +255,12 @@ class ETCGui:
 			widget.bind('<<ComboboxSelected>>', on_change)
 		return widget
 
-	def _add_entry(self, parent, label, variable, row):
+	def _add_entry(self, parent, label, variable, row, state='normal'):
 		ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=4)
-		entry = ttk.Entry(parent, textvariable=variable)
+		entry = ttk.Entry(parent, textvariable=variable, state=state)
 		entry.grid(row=row, column=1, sticky='ew', pady=4)
 		entry.bind('<Return>', lambda _event: self._refresh_results())
+		return entry
 
 	def _add_result(self, parent, label, variable, row):
 		ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', padx=(0, 12), pady=4)
@@ -199,14 +277,20 @@ class ETCGui:
 		if source_mag_ab is None:
 			raise ValueError('Magnitude (AB) is required.')
 
-		target_snr = self._parse_optional_float(self.target_snr_var.get(), 'Required SNR')
-		exposure_time_s = self._parse_optional_float(self.exposure_time_var.get(), 'Required exposure time (s)')
-		provided_count = int(target_snr is not None) + int(exposure_time_s is not None)
-		if provided_count != 1:
-			raise ValueError('Provide exactly one of Required SNR or Required exposure time (s).')
+		detector_name = self.detector_var.get()
+		is_hercules = detector_name.upper() == 'HERCULES'
+		if is_hercules:
+			target_snr = 100.0
+			exposure_time_s = None
+		else:
+			target_snr = self._parse_optional_float(self.target_snr_var.get(), 'Required SNR')
+			exposure_time_s = self._parse_optional_float(self.exposure_time_var.get(), 'Required exposure time (s)')
+			provided_count = int(target_snr is not None) + int(exposure_time_s is not None)
+			if provided_count != 1:
+				raise ValueError('Provide exactly one of Required SNR or Required exposure time (s).')
 
 		return {
-			'detector_name': self.detector_var.get(),
+			'detector_name': detector_name,
 			'telescope_name': self.telescope_var.get(),
 			'bandpass_name': self.bandpass_var.get(),
 			'moon_phase': self.moon_phase_var.get(),
@@ -223,6 +307,14 @@ class ETCGui:
 			moon_phase=inputs['moon_phase'],
 		)
 
+	def _sync_detector_options(self):
+		telescope_name = self.telescope_var.get()
+		valid_detectors = self.options['detectors_by_telescope'].get(telescope_name, self.options['detectors'])
+		if self.detector_widget is not None:
+			self.detector_widget.configure(values=valid_detectors)
+		if self.detector_var.get() not in valid_detectors:
+			self.detector_var.set(valid_detectors[0] if valid_detectors else self.options['detectors'][0])
+
 	def _sync_bandpass_options(self):
 		detector_name = self.detector_var.get()
 		valid_bandpasses = self.options['bandpasses_by_detector'][detector_name]
@@ -231,8 +323,26 @@ class ETCGui:
 		if self.bandpass_var.get() not in valid_bandpasses:
 			self.bandpass_var.set(valid_bandpasses[0])
 
+	def _on_telescope_change(self, _event=None):
+		self._sync_detector_options()
+		self._sync_bandpass_options()
+		self._refresh_results()
+
+	def _update_input_state(self):
+		is_hercules = self.detector_var.get().upper() == 'HERCULES'
+		if getattr(self, 'target_snr_entry', None) is not None:
+			self.target_snr_entry.configure(state='disabled' if is_hercules else 'normal')
+		if getattr(self, 'exposure_time_entry', None) is not None:
+			self.exposure_time_entry.configure(state='disabled' if is_hercules else 'normal')
+		if is_hercules:
+			self.target_snr_var.set('100')
+			self.exposure_time_var.set('')
+		else:
+			self.target_snr_var.set('')
+
 	def _on_detector_change(self, _event=None):
 		self._sync_bandpass_options()
+		self._update_input_state()
 		self._refresh_results()
 
 	def _compute_plot_curve(self, etc, exposure_time_s, solve_time_s):
@@ -347,14 +457,68 @@ class ETCGui:
 	def _refresh_results(self):
 		try:
 			inputs = self._parse_inputs()
-			etc = self._build_etc(inputs)
+			detector_name = inputs['detector_name']
+			is_hercules = detector_name.upper() == 'HERCULES'
+			etc = None
+			exposure_constraints = {
+				'min_exposure_s': 0.0,
+				'warning_exposure_s': np.nan,
+				'recommended_max_exposure_s': np.inf,
+				'notes': '',
+			}
+			if not is_hercules:
+				etc = self._build_etc(inputs)
+				exposure_constraints = etc.exposure_constraints
 
 			target_snr = inputs['target_snr']
 			exposure_time_s = inputs['exposure_time_s']
 			snr_value = None
 			solve_time_s = None
 
-			if exposure_time_s is not None:
+			if is_hercules:
+				vmag_input = inputs['source_mag_ab']
+				solve_time_s = calculate_hercules_exposure_time(vmag_input)
+				snr_value = 100.0
+				limit_warning = ''
+				if solve_time_s >= HERCULES_MAX_EXPOSURE_S:
+					limit_warning = 'Exposure time exceeded the 30-minute upper limit and was clamped to 1800 s.'
+				elif solve_time_s <= HERCULES_MIN_EXPOSURE_S:
+					limit_warning = 'Exposure time fell below the 1-second lower limit and was clamped to 1 s.'
+				vmag_min = min(-1.5, vmag_input - 5.0)
+				vmag_max = max(vmag_input + 5.0, 10.0)
+				vmag_grid = np.linspace(vmag_min, vmag_max, 300)
+				exposure_grid = np.array([calculate_hercules_exposure_time(vmag) for vmag in vmag_grid])
+				exposure_grid = np.where(exposure_grid <= HERCULES_MIN_EXPOSURE_S, HERCULES_MIN_EXPOSURE_S, exposure_grid)
+				self.current_curve = {
+					'time_grid_s': exposure_grid,
+					'snr_grid': np.full_like(exposure_grid, 100.0),
+					'exposure_time_s': solve_time_s,
+					'exposure_snr': 100.0,
+					'target_snr': 100.0,
+					'solve_time_s': solve_time_s,
+					'vmag_grid': vmag_grid,
+					'exposure_grid': exposure_grid,
+					'vmag_input': vmag_input,
+					'min_exposure_s': exposure_constraints['min_exposure_s'],
+					'warning_exposure_s': exposure_constraints['warning_exposure_s'],
+					'recommended_max_exposure_s': exposure_constraints['recommended_max_exposure_s'],
+					'warning_text': '',
+				}
+				self.current_etc = None
+				self.snr_result_var.set('{:.6g}'.format(snr_value))
+				self.requested_snr_result_var.set('{:.6g}'.format(target_snr))
+				self.solve_time_var.set('{:.6g}'.format(solve_time_s))
+				self.solve_time_value_label.configure(foreground='black')
+				self.exposure_result_var.set('{:.6g}'.format(solve_time_s))
+				self.exposure_result_value_label.configure(foreground='black')
+				self.solve_status_var.set('hercules_formula')
+				self.status_var.set('HERCULES formula used: exposure = {:.6g} s for Vmag {:.6g} at SNR 100.'.format(solve_time_s, inputs['source_mag_ab']))
+				self.warning_var.set(limit_warning)
+				self.legend_var.set('HERCULES: exposure time from Vmag using the fixed SNR=100 relation')
+				self.plot_subheading_var.set('Telescope: {}    Camera: {}    Passband: {}'.format(inputs['telescope_name'], inputs['detector_name'], inputs['bandpass_name']))
+				self._render_plot()
+				return
+			elif exposure_time_s is not None:
 				snr = etc.snr_for_time(exposure_time_s, mag=inputs['source_mag_ab'])
 				snr_value = float(snr.value)
 				etc.last_time_solve = {
@@ -473,6 +637,34 @@ class ETCGui:
 		sizes = self._plot_text_sizes()
 		time_axis = self.axes[0]
 		snr_axis = self.axes[1]
+
+		if self.detector_var.get().upper() == 'HERCULES':
+			time_axis.clear()
+			time_axis.plot(curve['vmag_grid'], curve['exposure_grid'], color='tab:blue', linewidth=2)
+			time_axis.scatter([curve['vmag_input']], [curve['exposure_time_s']], color='tab:red', zorder=3)
+			time_axis.axhspan(0.0, HERCULES_MIN_EXPOSURE_S, color='tab:red', alpha=0.12, label='No-go < 1 s')
+			time_axis.axhspan(HERCULES_MAX_EXPOSURE_S, max(curve['exposure_grid'].max(), HERCULES_MAX_EXPOSURE_S) * 1.05, color='tab:red', alpha=0.12, label='No-go > 30 min')
+			time_axis.axhline(HERCULES_MIN_EXPOSURE_S, color='tab:red', linestyle='--', linewidth=1)
+			time_axis.axhline(HERCULES_MAX_EXPOSURE_S, color='tab:red', linestyle='--', linewidth=1)
+			time_axis.set_xlabel('Vmag', fontsize=sizes['label'])
+			time_axis.set_ylabel('Exposure time [s]', fontsize=sizes['label'])
+			time_axis.set_title('Exposure Time vs Vmag', fontsize=sizes['title'])
+			time_axis.tick_params(axis='both', labelsize=sizes['tick'])
+			time_axis.grid(alpha=0.3)
+			snr_axis.clear()
+			snr_axis.axhline(100.0, color='tab:purple', linewidth=2)
+			snr_axis.axhspan(0.0, HERCULES_MIN_EXPOSURE_S, color='tab:red', alpha=0.12)
+			snr_axis.axhspan(HERCULES_MAX_EXPOSURE_S, HERCULES_MAX_EXPOSURE_S * 1.05, color='tab:red', alpha=0.12)
+			snr_axis.axhline(HERCULES_MIN_EXPOSURE_S, color='tab:red', linestyle='--', linewidth=1)
+			snr_axis.axhline(HERCULES_MAX_EXPOSURE_S, color='tab:red', linestyle='--', linewidth=1)
+			snr_axis.set_xlabel('Vmag', fontsize=sizes['label'])
+			snr_axis.set_ylabel('SNR', fontsize=sizes['label'])
+			snr_axis.set_title('Fixed SNR = 100', fontsize=sizes['title'])
+			snr_axis.tick_params(axis='both', labelsize=sizes['tick'])
+			snr_axis.grid(alpha=0.3)
+			self.figure.tight_layout()
+			self.canvas.draw_idle()
+			return
 
 		time_axis.clear()
 		time_axis.plot(curve['time_grid_s'], curve['snr_grid'], color='tab:blue', linewidth=2)
