@@ -63,11 +63,22 @@ class ETC():
 			name: name of the detector
 		"""
 		table = pd.read_csv(package_directory + 'camera_params.csv')
-		ind = np.where(name.upper() == table['name'].values)[0]
-		if len(ind) == 0:
+		name_upper = str(name).upper()
+		matches = table[table['name'].astype(str).str.upper() == name_upper]
+		if matches.empty:
 			m = 'Detector {} does not exist'.format(name)
 			raise ValueError(m)
-		params = table.iloc[ind]
+		params = matches.iloc[0].copy()
+		if name_upper == 'HERCULES':
+			fallback_values = {
+				'dark_current': 0.2,
+				'read_noise': 3.0,
+				'gain': 1.0,
+				'pixel_size': 13.5,
+			}
+			for key, value in fallback_values.items():
+				if pd.isna(params.get(key, np.nan)):
+					params[key] = value
 		return params
 
 	def _get_bandpass(self,bandpass):
@@ -85,18 +96,49 @@ class ETC():
 		Get exposure-time limits for the detector/telescope combination.
 		"""
 		table = pd.read_csv(package_directory + 'exposure_constraints.csv')
-		match = table[
-			(table['detector'].str.upper() == self.detector.name.upper())
-			& (table['telescope'] == self.telescope.name)
-		]
-		if len(match) == 0:
+		detector_name = str(self.detector.name).strip().upper()
+		telescope_name = str(self.telescope.name).strip().upper()
+		telescope_aliases = {
+			telescope_name,
+			str(self.telescope.diameter.to_value(u.m)).strip(),
+			f"{self.telescope.diameter.to_value(u.m):g}m",
+		}
+		detector_aliases = {
+			detector_name,
+			detector_name.replace('CAM', ''),
+			detector_name.replace('CAMERA', ''),
+		}
+		normalized_aliases = {
+			str(alias).strip().upper().replace(' ', '')
+			for alias in telescope_aliases
+			if str(alias).strip()
+		}
+		normalized_detector_aliases = {
+			str(alias).strip().upper().replace(' ', '')
+			for alias in detector_aliases
+			if str(alias).strip()
+		}
+
+		def normalize_alias(value):
+			return str(value).strip().upper().replace(' ', '')
+
+		matches = []
+		for _, row in table.iterrows():
+			row_detector = normalize_alias(row['detector'])
+			if row_detector not in normalized_detector_aliases:
+				continue
+			row_telescope = normalize_alias(row['telescope'])
+			if row_telescope in normalized_aliases:
+				matches.append(row)
+
+		if len(matches) == 0:
 			return {
 				'min_exposure_s': 0.1,
 				'warning_exposure_s': np.nan,
 				'recommended_max_exposure_s': 10000.0,
 				'notes': '',
 			}
-		row = match.iloc[0]
+		row = matches[0]
 		warning_exposure_s = row['warning_exposure_s'] if pd.notna(row['warning_exposure_s']) else np.nan
 		recommended_max_exposure_s = row['recommended_max_exposure_s'] if pd.notna(row['recommended_max_exposure_s']) else 10000.0
 		return {
@@ -116,9 +158,9 @@ class ETC():
 		"""
 		p = self._get_detector_params(name)
 		b =  self._get_bandpass(bandpass)
-		d = Detector(name = p['name'].values[0], dark_current = p['dark_current'].values[0] / u.s, 
-					 read_noise = p['read_noise'].values[0] , gain = p['gain'].values[0],
-					 pixel_size = p['pixel_size'].values[0] * u.um, bandpass = b)
+		d = Detector(name = p['name'], dark_current = p['dark_current'] / u.s, 
+					 read_noise = p['read_noise'] , gain = p['gain'],
+					 pixel_size = p['pixel_size'] * u.um, bandpass = b)
 		return d
 
 	def _get_telescope_params(self,name):
@@ -129,11 +171,11 @@ class ETC():
 			name: name of the telescope
 		"""
 		table = pd.read_csv(package_directory + 'telescope_params.csv')
-		try:
-			ind = np.where(name == table['name'].values)[0][0]
-		except:
+		name_upper = str(name).upper()
+		matches = table[table['name'].astype(str).str.upper() == name_upper]
+		if matches.empty:
 			raise ValueError('Telescope {} does not exist'.format(name))
-		params = table.iloc[ind]
+		params = matches.iloc[0]
 		return params
 	
 	def _set_telescope(self,name):
@@ -584,6 +626,8 @@ class Sky():
 		https://www.mso.anu.edu.au/~pfrancis/reference/reference/node4.html
 		"""
 		tab = pd.read_csv(package_directory + 'sky_brightness.csv')
+		if self.detector.bandpass._tab_ind >= len(tab):
+			raise ValueError('No sky-brightness row for bandpass {}!'.format(self.detector.bandpass.name))
 		t = tab.iloc[self.detector.bandpass._tab_ind]
 		return t
 
@@ -722,10 +766,17 @@ class Detector():
 			qe: quantum efficiency
 		"""
 		tab = self.bandpass._table.iloc[self.bandpass._tab_ind]
-		qe = tab[self.name + '_qe']
-		if qe ==0:
-			raise ValueError('!!! Filter is not available for this detector !!!')
-		return qe
+		candidate_names = [self.name + '_qe']
+		legacy_name = self.name.replace('Cam', '')
+		if legacy_name != self.name:
+			candidate_names.append(legacy_name + '_qe')
+		for column_name in candidate_names:
+			if column_name in tab.index:
+				qe = tab[column_name]
+				if qe == 0:
+					raise ValueError('!!! Filter is not available for this detector !!!')
+				return qe
+		raise ValueError('Detector {} does not have a QE entry in the bandpass table'.format(self.name))
 
 
 

@@ -57,6 +57,11 @@ class TestETCSolver(unittest.TestCase):
         options = load_options()
         self.assertEqual(options['bandpasses_by_detector']['HERCULES'], ['Spectrum'])
 
+    def test_load_options_excludes_spectrum_for_fli_and_moacam(self):
+        options = load_options()
+        self.assertNotIn('Spectrum', options['bandpasses_by_detector']['FLI'])
+        self.assertNotIn('Spectrum', options['bandpasses_by_detector']['MOACam'])
+
     def test_calculate_hercules_exposure_time_uses_the_requested_formula(self):
         self.assertAlmostEqual(calculate_hercules_exposure_time(0), 50.0, places=6)
         self.assertAlmostEqual(calculate_hercules_exposure_time(1), 19.995 + 59.873 + 50.0, places=6)

@@ -70,6 +70,8 @@ def load_options():
 				break
 		if not available_bandpasses:
 			available_bandpasses = list(bandtab.name)
+		if detector_name.upper() in {'FLI', 'MOACAM'}:
+			available_bandpasses = [name for name in available_bandpasses if str(name).strip().lower() != 'spectrum']
 		bandpasses_by_detector[detector_name] = available_bandpasses
 	detectors_by_telescope = {}
 	for _, row in teltab.iterrows():
